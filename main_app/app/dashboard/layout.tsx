@@ -2,7 +2,9 @@ import Link from "next/link"
 import { redirect } from "next/navigation"
 import { LayoutDashboard, Mic, PhoneCall, Users, LogOut } from "lucide-react"
 
-import { auth, signOut } from "@/auth"
+import { AuthError } from "next-auth"
+
+import { safeAuth, signOut } from "@/auth"
 import { Button } from "@/components/ui/button"
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
 
@@ -11,12 +13,21 @@ export default async function DashboardLayout({
 }: {
   children: React.ReactNode
 }) {
-  const session = await auth()
+  const session = await safeAuth()
   if (!session?.user) redirect("/sign-in?callbackUrl=/dashboard")
 
   async function handleSignOut() {
     "use server"
-    await signOut({ redirectTo: "/" })
+    try {
+      await signOut({ redirectTo: "/" })
+    } catch (err) {
+      if (err instanceof AuthError) {
+        console.warn("[signOut] AuthError:", err.type, err.message)
+        redirect("/?error=signout")
+      }
+      // Anything else (notably Next's internal redirect signal) must rethrow.
+      throw err
+    }
   }
 
   return (

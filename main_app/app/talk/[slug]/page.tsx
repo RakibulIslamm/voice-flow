@@ -1,26 +1,35 @@
 import { notFound } from "next/navigation"
 import { Mic } from "lucide-react"
 
-import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
-import { connectMongoose } from "@/lib/db/connect"
-import { Agent } from "@/lib/db/models"
+import { tryConnectMongoose } from "@/lib/db/connect"
+import { Agent, type AgentDoc } from "@/lib/db/models"
 
 type PageProps = {
   params: Promise<{ slug: string }>
 }
 
+async function loadAgent(slug: string): Promise<AgentDoc | null> {
+  const conn = await tryConnectMongoose()
+  if (!conn) return null
+
+  try {
+    return await Agent.findOne({
+      "channels.browser.publicSlug": slug,
+      "channels.browser.enabled": true,
+      status: "active",
+    })
+      .lean<AgentDoc>()
+      .exec()
+  } catch (err) {
+    console.warn("[talk] agent lookup failed:", (err as Error).message)
+    return null
+  }
+}
+
 export default async function TalkPage({ params }: PageProps) {
   const { slug } = await params
-
-  await connectMongoose()
-  const agent = await Agent.findOne({
-    "channels.browser.publicSlug": slug,
-    "channels.browser.enabled": true,
-    status: "active",
-  })
-    .lean()
-    .exec()
+  const agent = await loadAgent(slug)
 
   if (!agent) notFound()
 

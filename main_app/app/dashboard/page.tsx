@@ -1,30 +1,59 @@
 import Link from "next/link"
+import { redirect } from "next/navigation"
 import { ArrowRight, Mic, PhoneCall, Users, Plus } from "lucide-react"
 
-import { auth } from "@/auth"
+import { safeAuth } from "@/auth"
+import { features, missingFor } from "@/lib/env"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
-import { connectMongoose } from "@/lib/db/connect"
-import { Agent, Call } from "@/lib/db/models"
+import { SetupNotice } from "@/components/setup-notice"
+import { tryConnectMongoose } from "@/lib/db/connect"
+import { Agent, Call, type AgentDoc, type CallDoc } from "@/lib/db/models"
+
+type AgentLean = AgentDoc & { _id: unknown }
+type CallLean = CallDoc & { _id: unknown }
+
+async function loadDashboardData(
+  userId: string,
+): Promise<
+  | { ok: true; agents: AgentLean[]; recentCalls: CallLean[] }
+  | { ok: false; reason: "no-db" | "query-failed" }
+> {
+  const conn = await tryConnectMongoose()
+  if (!conn) return { ok: false, reason: "no-db" }
+
+  try {
+    const [agents, recentCalls] = await Promise.all([
+      Agent.find({ userId }).sort({ createdAt: -1 }).lean<AgentLean[]>().exec(),
+      Call.find({ userId })
+        .sort({ startedAt: -1 })
+        .limit(10)
+        .lean<CallLean[]>()
+        .exec(),
+    ])
+    return { ok: true, agents, recentCalls }
+  } catch (err) {
+    console.warn("[dashboard] DB query failed:", (err as Error).message)
+    return { ok: false, reason: "query-failed" }
+  }
+}
 
 export default async function DashboardPage() {
-  const session = await auth()
-  const userId = session!.user.id
+  const session = await safeAuth()
+  if (!session?.user?.id) {
+    redirect("/sign-in?callbackUrl=/dashboard")
+  }
 
-  await connectMongoose()
-
-  const [agents, recentCalls] = await Promise.all([
-    Agent.find({ userId }).sort({ createdAt: -1 }).lean().exec(),
-    Call.find({ userId }).sort({ startedAt: -1 }).limit(10).lean().exec(),
-  ])
+  const data = await loadDashboardData(session.user.id)
 
   return (
     <div className="space-y-10">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="text-sm text-muted-foreground">
-            Welcome back{session?.user?.name ? `, ${session.user.name.split(" ")[0]}` : ""}.
+            Welcome back
+            {session?.user?.name ? `, ${session.user.name.split(" ")[0]}` : ""}.
           </p>
           <h1 className="font-heading text-4xl tracking-tight">Overview</h1>
         </div>
@@ -35,11 +64,31 @@ export default async function DashboardPage() {
         </Link>
       </div>
 
+      {!data.ok ? (
+        <SetupNotice
+          title={
+            data.reason === "no-db"
+              ? "Database isn't connected yet."
+              : "Couldn't reach the database."
+          }
+          body={
+            data.reason === "no-db"
+              ? "Set MONGODB_URI in your environment to start storing agents, calls, and captures."
+              : "The database is configured but the connection failed. Check your MongoDB cluster status and network access list."
+          }
+          missing={data.reason === "no-db" ? missingFor("database") : undefined}
+        />
+      ) : null}
+
       <section className="grid gap-4 sm:grid-cols-3">
-        <Stat label="Agents" value={agents.length} icon={Mic} />
+        <Stat
+          label="Agents"
+          value={data.ok ? data.agents.length : "—"}
+          icon={Mic}
+        />
         <Stat
           label="Calls (recent)"
-          value={recentCalls.length}
+          value={data.ok ? data.recentCalls.length : "—"}
           icon={PhoneCall}
         />
         <Stat
@@ -51,7 +100,12 @@ export default async function DashboardPage() {
 
       <section>
         <SectionHeader title="Your agents" actionHref="/dashboard/agents" />
-        {agents.length === 0 ? (
+        {!data.ok ? (
+          <EmptyState
+            title="Agents will appear here"
+            body="Connect a database to create and manage your voice agents."
+          />
+        ) : data.agents.length === 0 ? (
           <EmptyState
             title="No agents yet"
             body="Create your first voice agent — pick a template and you'll have a working public URL in under a minute."
@@ -65,7 +119,7 @@ export default async function DashboardPage() {
           />
         ) : (
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {agents.map((a) => {
+            {data.agents.map((a) => {
               const slug = a.channels?.browser?.publicSlug
               return (
                 <Card key={String(a._id)}>
@@ -103,7 +157,12 @@ export default async function DashboardPage() {
 
       <section>
         <SectionHeader title="Recent calls" actionHref="/dashboard/calls" />
-        {recentCalls.length === 0 ? (
+        {!data.ok ? (
+          <EmptyState
+            title="Calls will appear here"
+            body="Connect a database to record conversations and outcomes."
+          />
+        ) : data.recentCalls.length === 0 ? (
           <EmptyState
             title="No calls yet"
             body="Once your agent goes live, conversations and outcomes will show up here in real time."
@@ -111,7 +170,7 @@ export default async function DashboardPage() {
         ) : (
           <Card className="p-0">
             <div className="divide-y divide-border/60">
-              {recentCalls.map((c) => (
+              {data.recentCalls.map((c) => (
                 <div
                   key={String(c._id)}
                   className="flex items-center justify-between px-4 py-3"
@@ -134,6 +193,14 @@ export default async function DashboardPage() {
           </Card>
         )}
       </section>
+
+      {!features.stripe ? (
+        <SetupNotice
+          title="Stripe isn't configured."
+          body="Billing actions (upgrade, manage subscription) will be hidden until Stripe credentials are added in Phase 2."
+          missing={missingFor("stripe")}
+        />
+      ) : null}
     </div>
   )
 }
