@@ -1,38 +1,56 @@
 import Link from "next/link"
-import { redirect } from "next/navigation"
-import { ArrowRight, Mic, PhoneCall, Users, Plus } from "lucide-react"
+import { ArrowRight, ExternalLink, Mic, PhoneCall, Plus, Users } from "lucide-react"
 
 import { safeAuth } from "@/auth"
 import { features, missingFor } from "@/lib/env"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { CopyButton } from "@/components/copy-button"
 import { SetupNotice } from "@/components/setup-notice"
 import { tryConnectMongoose } from "@/lib/db/connect"
 import { Agent, Call, type AgentDoc, type CallDoc } from "@/lib/db/models"
+import { getTemplate } from "@/lib/agents/templates"
+import { publicTalkUrl } from "@/lib/urls"
+import { redirect } from "next/navigation"
 
 type AgentLean = AgentDoc & { _id: unknown }
 type CallLean = CallDoc & { _id: unknown }
 
-async function loadDashboardData(
-  userId: string,
-): Promise<
-  | { ok: true; agents: AgentLean[]; recentCalls: CallLean[] }
+type DashboardData =
+  | {
+      ok: true
+      agents: AgentLean[]
+      callsThisMonth: Record<string, number>
+      recentCalls: CallLean[]
+    }
   | { ok: false; reason: "no-db" | "query-failed" }
-> {
+
+async function loadData(userId: string): Promise<DashboardData> {
   const conn = await tryConnectMongoose()
   if (!conn) return { ok: false, reason: "no-db" }
 
   try {
-    const [agents, recentCalls] = await Promise.all([
+    const monthAgo = new Date()
+    monthAgo.setDate(monthAgo.getDate() - 30)
+
+    const [agents, recentCalls, monthlyAggregate] = await Promise.all([
       Agent.find({ userId }).sort({ createdAt: -1 }).lean<AgentLean[]>().exec(),
       Call.find({ userId })
         .sort({ startedAt: -1 })
         .limit(10)
         .lean<CallLean[]>()
         .exec(),
+      Call.aggregate<{ _id: unknown; count: number }>([
+        { $match: { userId, startedAt: { $gte: monthAgo } } },
+        { $group: { _id: "$agentId", count: { $sum: 1 } } },
+      ]).exec(),
     ])
-    return { ok: true, agents, recentCalls }
+
+    const callsThisMonth: Record<string, number> = {}
+    for (const row of monthlyAggregate) callsThisMonth[String(row._id)] = row.count
+
+    return { ok: true, agents, recentCalls, callsThisMonth }
   } catch (err) {
     console.warn("[dashboard] DB query failed:", (err as Error).message)
     return { ok: false, reason: "query-failed" }
@@ -45,7 +63,7 @@ export default async function DashboardPage() {
     redirect("/sign-in?callbackUrl=/dashboard")
   }
 
-  const data = await loadDashboardData(session.user.id)
+  const data = await loadData(session.user.id)
 
   return (
     <div className="space-y-10">
@@ -59,7 +77,7 @@ export default async function DashboardPage() {
         </div>
         <Link href="/dashboard/agents/new">
           <Button>
-            <Plus /> New agent
+            <Plus /> Create agent
           </Button>
         </Link>
       </div>
@@ -99,7 +117,7 @@ export default async function DashboardPage() {
       </section>
 
       <section>
-        <SectionHeader title="Your agents" actionHref="/dashboard/agents" />
+        <SectionHeader title="Your agents" actionHref="/dashboard/agents/new" />
         {!data.ok ? (
           <EmptyState
             title="Agents will appear here"
@@ -119,58 +137,30 @@ export default async function DashboardPage() {
           />
         ) : (
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {data.agents.map((a) => {
-              const slug = a.channels?.browser?.publicSlug
-              return (
-                <Card key={String(a._id)}>
-                  <CardHeader>
-                    <div className="flex items-center justify-between">
-                      <CardTitle className="font-heading text-lg">
-                        {a.name}
-                      </CardTitle>
-                      <Badge
-                        variant={a.status === "active" ? "default" : "secondary"}
-                      >
-                        {a.status}
-                      </Badge>
-                    </div>
-                    <p className="text-xs text-muted-foreground">
-                      {a.template} · {a.businessName}
-                    </p>
-                  </CardHeader>
-                  <CardContent>
-                    {slug ? (
-                      <Link
-                        href={`/talk/${slug}`}
-                        className="text-xs text-muted-foreground hover:text-foreground"
-                      >
-                        /talk/{slug}
-                      </Link>
-                    ) : null}
-                  </CardContent>
-                </Card>
-              )
-            })}
+            {data.agents.map((agent) => (
+              <AgentCard
+                key={String(agent._id)}
+                agent={agent}
+                conversationsThisMonth={
+                  data.callsThisMonth[String(agent._id)] ?? 0
+                }
+              />
+            ))}
           </div>
         )}
       </section>
 
       <section>
         <SectionHeader title="Recent calls" actionHref="/dashboard/calls" />
-        {!data.ok ? (
-          <EmptyState
-            title="Calls will appear here"
-            body="Connect a database to record conversations and outcomes."
-          />
-        ) : data.recentCalls.length === 0 ? (
+        {!data.ok || data.recentCalls.length === 0 ? (
           <EmptyState
             title="No calls yet"
-            body="Once your agent goes live, conversations and outcomes will show up here in real time."
+            body="Once your agent goes live, conversations and outcomes show up here in real time."
           />
         ) : (
           <Card className="p-0">
             <div className="divide-y divide-border/60">
-              {data.recentCalls.map((c) => (
+              {data.recentCalls.slice(0, 5).map((c) => (
                 <div
                   key={String(c._id)}
                   className="flex items-center justify-between px-4 py-3"
@@ -193,15 +183,89 @@ export default async function DashboardPage() {
           </Card>
         )}
       </section>
-
-      {!features.stripe ? (
-        <SetupNotice
-          title="Stripe isn't configured."
-          body="Billing actions (upgrade, manage subscription) will be hidden until Stripe credentials are added in Phase 2."
-          missing={missingFor("stripe")}
-        />
-      ) : null}
     </div>
+  )
+}
+
+function AgentCard({
+  agent,
+  conversationsThisMonth,
+}: {
+  agent: AgentLean
+  conversationsThisMonth: number
+}) {
+  const template = getTemplate(agent.template)
+  const slug = agent.channels?.browser?.publicSlug
+  const url = slug ? publicTalkUrl(slug) : null
+
+  return (
+    <Card className="flex h-full flex-col">
+      <CardHeader>
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <CardTitle className="font-heading text-lg leading-tight">
+              {agent.name}
+            </CardTitle>
+            <p className="mt-0.5 truncate text-xs text-muted-foreground">
+              {agent.businessName}
+            </p>
+          </div>
+          <Badge
+            variant={agent.status === "active" ? "default" : "secondary"}
+            className="shrink-0"
+          >
+            {agent.status}
+          </Badge>
+        </div>
+        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+          <Badge variant="outline" className="text-[10px]">
+            {template.name}
+          </Badge>
+          <Badge variant="outline" className="text-[10px]">
+            {conversationsThisMonth} calls / 30d
+          </Badge>
+        </div>
+      </CardHeader>
+      <CardContent className="mt-auto space-y-3">
+        {url ? (
+          <div className="flex items-center gap-1.5">
+            <p className="flex-1 truncate font-mono text-[11px] text-muted-foreground">
+              {url.replace(/^https?:\/\//, "")}
+            </p>
+            <CopyButton
+              value={url}
+              size="icon-sm"
+              variant="ghost"
+              label="Copy URL"
+              successMessage="Public URL copied."
+            />
+          </div>
+        ) : null}
+        <div className="flex gap-2">
+          {url ? (
+            <a href={url} target="_blank" rel="noreferrer" className="flex-1">
+              <Button variant="outline" size="sm" className="w-full">
+                <ExternalLink /> Test agent
+              </Button>
+            </a>
+          ) : null}
+          <Link
+            href={`/dashboard/agents/${String(agent._id)}?tab=calls`}
+            className="flex-1"
+          >
+            <Button variant="ghost" size="sm" className="w-full">
+              View calls
+            </Button>
+          </Link>
+        </div>
+        <Link
+          href={`/dashboard/agents/${String(agent._id)}`}
+          className="block text-center text-xs text-muted-foreground hover:text-foreground"
+        >
+          Manage agent →
+        </Link>
+      </CardContent>
+    </Card>
   )
 }
 

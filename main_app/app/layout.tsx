@@ -1,5 +1,6 @@
 import type { Metadata } from "next"
 import { Geist, Geist_Mono, Instrument_Serif } from "next/font/google"
+import { TooltipProvider } from "@/components/ui/tooltip"
 import { Toaster } from "@/components/ui/sonner"
 import "./globals.css"
 
@@ -41,7 +42,7 @@ export default function RootLayout({
         className="min-h-full bg-background text-foreground flex flex-col"
         suppressHydrationWarning
       >
-        {children}
+        <TooltipProvider delay={200}>{children}</TooltipProvider>
         <Toaster richColors position="top-center" />
       </body>
     </html>
