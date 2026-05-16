@@ -47,11 +47,15 @@ export async function createTTS(options: TTSOptions): Promise<TTSHandle> {
   }
 
   const outputFormat = outputFormatParam(options.format)
+  // Bump inactivity_timeout to its max (180s) so the socket survives the
+  // user's silent thinking time. We also send a JSON-newline keep-alive every
+  // 15s while idle as a belt-and-suspenders.
   const url =
     `wss://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(options.voiceId)}/stream-input` +
     `?model_id=${TURBO_MODEL}` +
     `&output_format=${outputFormat}` +
-    `&auto_mode=true`
+    `&auto_mode=true` +
+    `&inactivity_timeout=180`
 
   const ws = new WebSocket(url, {
     headers: {
@@ -64,6 +68,17 @@ export async function createTTS(options: TTSOptions): Promise<TTSHandle> {
   const sendQueue: string[] = []
   let buffer = ""
   let flushTimer: NodeJS.Timeout | null = null
+  let lastSentAt = Date.now()
+  const keepAlive = setInterval(() => {
+    if (!opened || closed) return
+    if (Date.now() - lastSentAt < 12_000) return
+    try {
+      ws.send(JSON.stringify({ text: " " }))
+      lastSentAt = Date.now()
+    } catch {
+      // ignored
+    }
+  }, 5_000)
 
   const ready = new Promise<void>((resolve, reject) => {
     ws.once("open", () => {
@@ -102,7 +117,7 @@ export async function createTTS(options: TTSOptions): Promise<TTSHandle> {
         error?: string
       }
       if (msg.error) {
-        options.onError?.(new Error(`ElevenLabs: ${msg.error}`))
+        options.onError?.(new Error(elevenLabsErrorMessage(msg.error)))
         return
       }
       if (msg.audio) {
@@ -116,6 +131,7 @@ export async function createTTS(options: TTSOptions): Promise<TTSHandle> {
 
   ws.on("close", () => {
     closed = true
+    clearInterval(keepAlive)
   })
 
   try {
@@ -126,6 +142,7 @@ export async function createTTS(options: TTSOptions): Promise<TTSHandle> {
       ),
     ])
   } catch (err) {
+    clearInterval(keepAlive)
     options.onError?.(err as Error)
     return {
       send() {},
@@ -154,6 +171,7 @@ export async function createTTS(options: TTSOptions): Promise<TTSHandle> {
     if (closed) return
     try {
       ws.send(JSON.stringify({ text: ensureTrailingSpace(text), try_trigger_generation: true }))
+      lastSentAt = Date.now()
     } catch (err) {
       options.onError?.(err as Error)
     }
@@ -186,6 +204,7 @@ export async function createTTS(options: TTSOptions): Promise<TTSHandle> {
     },
     async close() {
       flushBuffer()
+      clearInterval(keepAlive)
       if (closed) return
       try {
         ws.send(JSON.stringify({ text: "" })) // end-of-stream marker
@@ -203,4 +222,26 @@ export async function createTTS(options: TTSOptions): Promise<TTSHandle> {
 
 function ensureTrailingSpace(text: string): string {
   return text.endsWith(" ") ? text : `${text} `
+}
+
+/**
+ * Translate ElevenLabs error codes into actionable messages. The most common
+ * one in dev — `detected_unusual_activity` — is opaque on the wire but has a
+ * concrete fix (turn off VPN or upgrade to a paid plan).
+ */
+function elevenLabsErrorMessage(code: string): string {
+  switch (code) {
+    case "detected_unusual_activity":
+      return "ElevenLabs blocked this connection (detected_unusual_activity). This usually means a free-tier account is being used through a VPN or flagged IP. Disable your VPN or upgrade to a paid plan, then retry."
+    case "voice_not_found":
+      return "ElevenLabs: voice not found. Re-pick a voice on the agent's Settings tab."
+    case "quota_exceeded":
+      return "ElevenLabs character quota exceeded. Check your usage at elevenlabs.io/app/usage."
+    case "invalid_api_key":
+      return "ElevenLabs rejected the API key. Double-check ELEVENLABS_API_KEY in the voice-service env."
+    case "model_not_available":
+      return "ElevenLabs model not available on this account. Switch the TTS model in src/pipeline/tts.ts or upgrade your plan."
+    default:
+      return `ElevenLabs: ${code}`
+  }
 }

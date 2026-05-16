@@ -40,8 +40,12 @@ type InboundMessage =
  */
 export class BrowserChannel implements VoiceChannel {
   readonly inputFormat: AudioFormat = {
-    codec: "webm-opus",
-    sampleRate: 48000,
+    // Raw PCM int16 at 16 kHz from the browser's AudioWorklet — Deepgram
+    // accepts it with explicit `encoding=linear16, sample_rate=16000`, no
+    // container parsing needed. Far more reliable than streaming WebM
+    // chunks from MediaRecorder.
+    codec: "pcm16",
+    sampleRate: 16000,
     channels: 1,
   }
   readonly outputFormat: AudioFormat = {

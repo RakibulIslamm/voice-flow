@@ -15,6 +15,7 @@
     "@elevenlabs/elevenlabs-js": "^2.47.0",
     "@fastify/websocket": "^11.2.0",
     "ai": "^6.0.183",
+    "dotenv": "^17.4.2",
     "fastify": "^5.8.5",
     "pino": "^10.3.1",
     "pino-pretty": "^13.1.3",

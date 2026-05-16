@@ -1,0 +1,25 @@
+# Caddyfile snippet for the voice service.
+#
+# Drop this block into your global /etc/caddy/Caddyfile. Caddy
+# auto-issues a Let's Encrypt cert AND auto-upgrades WebSocket
+# connections — no extra directives needed.
+
+voice.intellarch.dev {
+	encode zstd gzip
+
+	# Lock CORS to the public Next.js origin in production.
+	@cors {
+		header Origin https://voiceflow.intellarch.dev
+	}
+	header @cors Access-Control-Allow-Origin "https://voiceflow.intellarch.dev"
+
+	reverse_proxy 127.0.0.1:8080 {
+		header_up X-Real-IP {remote_host}
+		header_up X-Forwarded-Proto {scheme}
+	}
+
+	log {
+		output file /var/log/caddy/voice.intellarch.dev.log
+		format json
+	}
+}

@@ -1,4 +1,10 @@
+import { config as loadDotenv } from "dotenv"
 import { z } from "zod"
+
+// Load .env explicitly. Node doesn't auto-load it the way Next.js does, and
+// `tsx` doesn't either. In Docker the file isn't present and dotenv silently
+// no-ops — env vars come from docker-compose's `env_file:` instead.
+loadDotenv({ quiet: true })
 
 const optional = (s: z.ZodType<string> = z.string().min(1)) =>
   z.preprocess((v) => (v === "" ? undefined : v), s.optional())
@@ -21,7 +27,7 @@ const schema = z.object({
   ELEVENLABS_API_KEY: optional(),
   OPENROUTER_API_KEY: optional(),
   OPENROUTER_BASE_URL: z.string().default("https://openrouter.ai/api/v1"),
-  LLM_MODEL: z.string().default("anthropic/claude-sonnet-4.6"),
+  LLM_MODEL: z.string().default("deepseek/deepseek-v4-flash"),
 })
 
 export type Config = z.infer<typeof schema>

@@ -69,9 +69,14 @@ export async function createSTT(options: STTOptions): Promise<STTHandle> {
   let closed = false
   const queued: Buffer[] = []
   let opened = false
+  let chunksReceived = 0
+  let bytesReceived = 0
+  let lastDeepgramAt = 0
+  const logEvery = 25 // ~5s of chunks at 200ms each
 
   connection.on("open", () => {
     opened = true
+    console.log("[stt] deepgram socket open")
     // Flush anything that arrived before we were ready.
     while (queued.length > 0) {
       const chunk = queued.shift()!
@@ -87,7 +92,11 @@ export async function createSTT(options: STTOptions): Promise<STTHandle> {
     if (msg.type !== "Results") return
     const alt = msg.channel?.alternatives?.[0]
     const text = alt?.transcript?.trim()
+    lastDeepgramAt = Date.now()
     if (!text) return
+    console.log(
+      `[stt] ${msg.is_final ? "FINAL" : "partial"}: ${JSON.stringify(text)}`,
+    )
     if (msg.is_final) options.onFinal(text)
     else options.onPartial?.(text)
   })
@@ -116,6 +125,14 @@ export async function createSTT(options: STTOptions): Promise<STTHandle> {
   return {
     send(chunk) {
       if (closed) return
+      chunksReceived++
+      bytesReceived += chunk.data.length
+      if (chunksReceived % logEvery === 0) {
+        const idleMs = lastDeepgramAt ? Date.now() - lastDeepgramAt : -1
+        console.log(
+          `[stt] sent ${chunksReceived} chunks / ${bytesReceived} bytes; idle since last Deepgram event: ${idleMs}ms`,
+        )
+      }
       if (!opened) {
         queued.push(chunk.data)
         return
